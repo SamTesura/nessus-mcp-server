@@ -7,10 +7,12 @@
 # 1. Create the config file directly (one command)
 @'
 {
-  "nessus_url": "https://host.docker.internal:8834",
+  "url": "https://host.docker.internal:8834",
   "access_key": "YOUR KEY",
   "secret_key": "YOUR KEY",
   "tls_fingerprint": "PASTE_THE_NESSUS_CERTIFICATE_SHA256_FINGERPRINT",
+  "read_only": true,
+  "allowed_targets": [],
   "scan_defaults": {
     "policy_id": null,
     "folder_id": null,
@@ -27,7 +29,7 @@
     "poll_interval": 15
   }
 }
-'@ | Out-File "C:\Program Files\nessus_mcp_server\config.json" -Encoding utf8
+'@ | Out-File "C:\Program Files\nessus_mcp_server\nessus_mcp_config.json" -Encoding utf8
 
 # 2. Build Docker image (fixed build script)
 cd "C:\Program Files\nessus_mcp_server"
@@ -38,7 +40,7 @@ docker run --rm --add-host=host.docker.internal:host-gateway nessus-mcp-server s
 
 # ============================================================
 # Expected output: sha256 Fingerprint=AB:CD:...:EF
-# Paste the part after "=" into "tls_fingerprint" in config.json.
+# Paste the part after "=" into "tls_fingerprint" in nessus_mcp_config.json.
 # ============================================================
 
 # 4. Add to Claude Desktop config
@@ -54,7 +56,9 @@ docker run --rm --add-host=host.docker.internal:host-gateway nessus-mcp-server s
 #     "-i",
 #     "--add-host=host.docker.internal:host-gateway",
 #     "-v",
-#     "C:/Program Files/nessus_mcp_server:/app/config",
+#     "C:/Program Files/nessus_mcp_server:/app/config:ro",
+#     "-v",
+#     "C:/Users/YOUR_NAME/nessus_reports:/app/reports",
 #     "nessus-mcp-server"
 #   ]
 # }
@@ -63,4 +67,6 @@ docker run --rm --add-host=host.docker.internal:host-gateway nessus-mcp-server s
 
 # ============================================================
 # DONE! Test in Claude: "List my Nessus scans"
+# Claude can only read at first. See "Choose what Claude may do" in
+# docs/installation.md to let it start scans.
 # ============================================================

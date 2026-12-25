@@ -13,9 +13,9 @@
    - [ ] `nessus_mcp_server.py`
    - [ ] `requirements.txt`
    - [ ] `build-docker.ps1` (corrected version)
-3. [ ] Config file created: `config.json`
+3. [ ] Config file created: `nessus_mcp_config.json`
 4. [ ] Config updated with correct URL: `https://host.docker.internal:8834`
-5. [ ] API keys added to config.json
+5. [ ] API keys added to `nessus_mcp_config.json`
 
 ## Docker Build ✓
 ```powershell
@@ -53,7 +53,9 @@ Expected: one line such as `sha256 Fingerprint=AB:CD:...:EF`. That shows the con
         "-i",
         "--add-host=host.docker.internal:host-gateway",
         "-v",
-        "C:/Program Files/nessus_mcp_server:/app/config",
+        "C:/Program Files/nessus_mcp_server:/app/config:ro",
+        "-v",
+        "C:/Users/YOUR_NAME/nessus_reports:/app/reports",
         "nessus-mcp-server"
       ]
     }
@@ -94,11 +96,11 @@ If tools not appearing:
 - [ ] Check Claude Desktop logs: `%APPDATA%\Claude\logs\mcp*.log`
 - [ ] Verify Docker image: `docker images | grep nessus-mcp-server`
 - [ ] Test container manually (see Docker Build section)
-- [ ] Verify config.json syntax and API keys
+- [ ] Verify `nessus_mcp_config.json` syntax and API keys
 - [ ] Ensure Nessus is running: open https://localhost:8834 in browser
 
 If connection errors:
-- [ ] Verify URL in config.json: `https://host.docker.internal:8834`
+- [ ] Verify URL in `nessus_mcp_config.json`: `https://host.docker.internal:8834`
 - [ ] Check `tls_fingerprint` in config matches the fingerprint the Docker connection test prints
 - [ ] Test host connectivity: `curl https://localhost:8834`
 - [ ] Verify Docker host networking: `--add-host=host.docker.internal:host-gateway`
@@ -115,7 +117,7 @@ If connection errors:
 **Fix**: Check volume mount path uses forward slashes: `C:/Program Files/...`
 
 ### ❌ "SSL certificate error"
-**Fix**: Set `"tls_fingerprint"` in config.json to the fingerprint the Docker connection test prints (see [troubleshooting](troubleshooting.md#-problem-ssl-certificate-verify-failed)). Do not turn `verify_ssl` off: the API keys would then go to any server that answers.
+**Fix**: Set `"tls_fingerprint"` in `nessus_mcp_config.json` to the fingerprint the Docker connection test prints (see [troubleshooting](troubleshooting.md#-problem-ssl-certificate-verify-failed)). Do not turn `verify_ssl` off: the API keys would then go to any server that answers.
 
 ### ❌ Tools not appearing in Claude
 **Fix**: 
@@ -129,7 +131,7 @@ If connection errors:
 You'll know it's working when:
 - ✅ Claude recognizes Nessus-related commands
 - ✅ Claude can list available scans
-- ✅ Claude can create and launch scans
+- ✅ Claude can create and launch scans, if you [allowed that](installation.md#choose-what-claude-may-do) and your Nessus edition does
 - ✅ Claude can generate vulnerability reports
 - ✅ No error messages in Claude Desktop logs
 
@@ -138,7 +140,7 @@ You'll know it's working when:
 | Item | Path |
 |------|------|
 | Project directory | `C:\Program Files\nessus_mcp_server\` |
-| Config file | `C:\Program Files\nessus_mcp_server\config.json` |
+| Config file | `C:\Program Files\nessus_mcp_server\nessus_mcp_config.json` |
 | Claude config | `%APPDATA%\Claude\claude_desktop_config.json` |
 | Claude logs | `%APPDATA%\Claude\logs\` |
 | Nessus interface | `https://localhost:8834` |
@@ -146,11 +148,11 @@ You'll know it's working when:
 ## Next Steps
 
 Once verified working:
-1. Run your first scan: "Run a basic network scan on 192.168.1.0/24"
+1. [Choose what Claude may do](installation.md#choose-what-claude-may-do), then run your first scan: "Run a basic network scan on 192.168.1.0/24"
 2. Check vulnerabilities: "Show me critical vulnerabilities from my last scan"
 3. Generate report: "Create a PDF report of scan results"
 4. Explore workflows: "Run a complete scan and generate a summary report"
 
 ---
 
-**Need Help?** See `DOCKER_TROUBLESHOOTING.md` for detailed troubleshooting guides.
+**Need Help?** See [troubleshooting](troubleshooting.md) for detailed troubleshooting guides.

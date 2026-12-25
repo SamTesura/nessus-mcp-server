@@ -66,7 +66,9 @@ Write-Host '        "--rm",' -ForegroundColor Gray
 Write-Host '        "-i",' -ForegroundColor Gray
 Write-Host '        "--add-host=host.docker.internal:host-gateway",' -ForegroundColor Gray
 Write-Host '        "-v",' -ForegroundColor Gray
-Write-Host '        "C:/Program Files/nessus_mcp_server:/app/config",' -ForegroundColor Gray
+Write-Host '        "C:/Program Files/nessus_mcp_server:/app/config:ro",' -ForegroundColor Gray
+Write-Host '        "-v",' -ForegroundColor Gray
+Write-Host '        "C:/Users/YOUR_NAME/nessus_reports:/app/reports",' -ForegroundColor Gray
 Write-Host '        "nessus-mcp-server"' -ForegroundColor Gray
 Write-Host '      ]' -ForegroundColor Gray
 Write-Host '    }' -ForegroundColor Gray
@@ -78,8 +80,10 @@ Write-Host '   - Change "url" from "https://localhost:8834"' -ForegroundColor Wh
 Write-Host '     to "https://host.docker.internal:8834"' -ForegroundColor Yellow
 Write-Host ""
 Write-Host "4. Restart Claude Desktop" -ForegroundColor White
+Write-Host "   Claude can only read at first. To let it start scans, see" -ForegroundColor White
+Write-Host "   'Choose what Claude may do' in docs/installation.md" -ForegroundColor White
 Write-Host ""
 Write-Host "To test the setup, run:" -ForegroundColor Yellow
-$testCommand = 'docker run --rm -i --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config" nessus-mcp-server'
+$testCommand = 'docker run --rm -i --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config:ro" nessus-mcp-server'
 Write-Host "  $testCommand" -ForegroundColor Cyan
 Write-Host ""

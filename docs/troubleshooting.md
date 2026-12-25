@@ -7,9 +7,9 @@
 **Cause**: Docker container using `localhost:8834` instead of Docker host network.
 
 **Solution**:
-1. Update your `config.json`:
+1. Update your `nessus_mcp_config.json`:
    ```json
-   "nessus_url": "https://host.docker.internal:8834"
+   "url": "https://host.docker.internal:8834"
    ```
 
 2. Make sure the `--add-host=host.docker.internal:host-gateway` flag is in your Docker run command
@@ -47,12 +47,12 @@ Do not set `verify_ssl` to `false` instead: the API keys would then go, unverifi
 **Cause**: Volume mount path incorrect or file doesn't exist.
 
 **Solution**:
-1. Make sure config.json exists at: `C:\Program Files\nessus_mcp_server\config.json`
+1. Make sure your config exists at: `C:\Program Files\nessus_mcp_server\nessus_mcp_config.json`
 
 2. Check volume mount in claude_desktop_config.json:
    ```json
    "-v",
-   "C:/Program Files/nessus_mcp_server:/app/config",
+   "C:/Program Files/nessus_mcp_server:/app/config:ro",
    ```
 
 3. Note: Use forward slashes (/) in Docker volume paths, even on Windows
@@ -69,6 +69,18 @@ Do not set `verify_ssl` to `false` instead: the API keys would then go, unverifi
 - Unclosed strings
 - Missing braces
 
+## A Tool Is Missing or Refuses a Call
+
+| What you see | Why | What to do |
+|---|---|---|
+| `... is off in read-only mode`, or no tool to start scans | Claude can only read until you allow more | Set `"read_only": false` ([how](installation.md#choose-what-claude-may-do)) |
+| `Target '...' is not allowed` | It isn't in `allowed_targets` | Add it, if you are authorized to scan it |
+| `Nessus does not say what scan ... targets` | The scan can't be checked | Start it in the Nessus web page |
+| `API is not available` | Nessus Essentials and Professional don't let API keys create or start scans | Start it in the Nessus web page |
+| `Method not found`, or no tools at all | The image is from before December 2026 | Rebuild it and restart Claude Desktop |
+| `read_only must be true or false` in the log | The value has quotes | Write `true` or `false` without quotes |
+| A report isn't in your folder | The second `-v` line is missing in Claude's config | Add it ([Step 6](installation.md#step-6-configure-claude-desktop)) |
+
 ## Common Setup Issues
 
 ### Issue: Claude Desktop not detecting the MCP server
@@ -84,13 +96,15 @@ Do not set `verify_ssl` to `false` instead: the API keys would then go, unverifi
 
 **Windows Solution**:
 ```powershell
-# Run PowerShell as Administrator
-icacls "C:\Program Files\nessus_mcp_server" /grant Everyone:F
+# Run PowerShell as Administrator. Only your account gets access: the folder holds your API keys.
+icacls "C:\Program Files\nessus_mcp_server" /grant "${env:USERNAME}:(OI)(CI)F"
 ```
+
+If you ran the older command from this guide (`/grant Everyone:F`), undo it with `icacls "C:\Program Files\nessus_mcp_server" /remove Everyone`, and replace the API keys if others use this computer.
 
 **Check file permissions**:
 ```powershell
-Get-Acl "C:\Program Files\nessus_mcp_server\config.json"
+Get-Acl "C:\Program Files\nessus_mcp_server\nessus_mcp_config.json"
 ```
 
 ### Issue: Docker build fails
@@ -119,7 +133,7 @@ docker build --pull --no-cache -t nessus-mcp-server .
 ```powershell
 docker run --rm -i `
   --add-host=host.docker.internal:host-gateway `
-  -v "C:/Program Files/nessus_mcp_server:/app/config" `
+  -v "C:/Program Files/nessus_mcp_server:/app/config:ro" `
   nessus-mcp-server
 ```
 
@@ -139,7 +153,7 @@ docker logs <container-id>
 # Or run with output
 docker run --rm `
   --add-host=host.docker.internal:host-gateway `
-  -v "C:/Program Files/nessus_mcp_server:/app/config" `
+  -v "C:/Program Files/nessus_mcp_server:/app/config:ro" `
   nessus-mcp-server 2>&1
 ```
 
@@ -160,7 +174,7 @@ docker run \
   --rm \                                           # Remove container after exit
   -i \                                             # Interactive mode (for MCP)
   --add-host=host.docker.internal:host-gateway \  # Enable host network access
-  -v "C:/Program Files/nessus_mcp_server:/app/config" \  # Mount config directory
+  -v "C:/Program Files/nessus_mcp_server:/app/config:ro" \  # Mount config directory
   nessus-mcp-server                                # Image name
 ```
 
@@ -191,7 +205,7 @@ python -m json.tool "$env:APPDATA\Claude\claude_desktop_config.json"
 ### Check Nessus API keys:
 ```powershell
 # Uses the server's own client, so the certificate is checked exactly as in production
-docker run --rm --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config" nessus-mcp-server python -c "import json; from nessus_mcp_server import NessusClient as C; c=json.load(open('/app/config/nessus_mcp_config.json')); n=C(c['url'], c['access_key'], c['secret_key'], c.get('verify_ssl', True), c.get('tls_fingerprint')); print(len(n.list_scans() or []), 'scans visible: keys and certificate OK')"
+docker run --rm --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config:ro" nessus-mcp-server python -c "import json; from nessus_mcp_server import NessusClient as C; c=json.load(open('/app/config/nessus_mcp_config.json')); n=C(c['url'], c['access_key'], c['secret_key'], c.get('verify_ssl', True), c.get('tls_fingerprint')); print(len(n.list_scans() or []), 'scans visible: keys and certificate OK')"
 ```
 
 ## Still Having Issues?
@@ -208,12 +222,12 @@ If Docker continues to cause issues, use the standalone version:
 
 1. Install dependencies:
    ```powershell
-   pip install requests
+   pip install -r requirements.txt
    ```
 
 2. Use localhost URL in config:
    ```json
-   "nessus_url": "https://localhost:8834"
+   "url": "https://localhost:8834"
    ```
 
 3. Add to claude_desktop_config.json:

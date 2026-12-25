@@ -4,9 +4,10 @@ An implementation of the **Model Context Protocol (MCP)** that allows Claude Des
 
 
 ## ✨ Key Features
-* **Natural Language Security:** Ask Claude to "Run a basic network scan on 192.168.1.0/24."
+* **Natural Language Security:** Ask Claude "What are the critical findings in my last scan?"
 * **Automated Reporting:** Generate and retrieve PDF vulnerability reports via chat.
 * **Dockerized Architecture:** Easy deployment with a pre-configured Docker environment.
+* **Read-Only by Default:** Claude can read scans and export reports. You decide whether it may start or delete scans, and [which targets](docs/installation.md#choose-what-claude-may-do) it may scan.
 * **Security First:** Local-only communication using `host.docker.internal` to keep your scan data private.
 
 ## 🛠️ Technology Stack
@@ -26,12 +27,17 @@ An implementation of the **Model Context Protocol (MCP)** that allows Claude Des
 3. **Build:** Run `.\scripts/build-docker.ps1`
 4. **Integrate:** Add the server configuration to your `claude_desktop_config.json`.
 
+> **Updating from an older version?** Its tools never showed up in Claude. Rebuild the image and see [what changed](docs/installation.md#changes-that-can-affect-troubleshooting). To take the server out again, see [Stop or remove the server](docs/installation.md#stop-or-remove-the-server).
+
 > **Note:** For full step-by-step instructions, see the [Installation Guide](docs/installation.md).
 
 ## 🧪 Usage Examples
 * "List my current Nessus scans."
 * "What is the status of the 'Web App' scan?"
-* "Create a new scan for 10.0.0.5 using the Basic Network Scan policy."
+* "Create a new scan for 10.0.0.5 using the Basic Network Scan policy." (Needs [your OK in the config](docs/installation.md#choose-what-claude-may-do). Nessus Essentials and Professional don't allow it through their API; start those scans in Nessus.)
+
+## 🧪 Tests
+`pip install -r requirements.txt pytest`, then `python -m pytest tests/test_server.py`. They use a fake Nessus on your own machine.
 
 ## Technical summary 
 

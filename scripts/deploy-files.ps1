@@ -34,7 +34,7 @@ $requiredFiles = @(
     "nessus_mcp_server.py",
     "requirements.txt",
     "Dockerfile",
-    "config.json"
+    "nessus_mcp_config.json"
 )
 
 $optionalFiles = @(
@@ -129,7 +129,7 @@ if ($allFilesPresent) {
     Write-Host "   docker build --pull -t nessus-mcp-server ." -ForegroundColor Gray
     Write-Host ""
     Write-Host "2. Configure Claude Desktop" -ForegroundColor White
-    Write-Host "   See COMPLETE_INSTALLATION_GUIDE.md for details" -ForegroundColor Gray
+    Write-Host "   See docs/installation.md for details" -ForegroundColor Gray
     Write-Host ""
     Write-Host "3. Restart Claude Desktop" -ForegroundColor White
     Write-Host ""
