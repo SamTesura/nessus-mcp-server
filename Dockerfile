@@ -48,12 +48,13 @@ COPY nessus_mcp_server.py .
 # Create directory for config (will be mounted)
 RUN mkdir -p /app/config
 
-# Create directory for reports
+# Create directory for reports (will be mounted, or they go with the container)
 RUN mkdir -p /app/reports
 
 # Set environment variables
 ENV PYTHONUNBUFFERED=1
 ENV NESSUS_CONFIG_PATH=/app/config/nessus_mcp_config.json
+ENV NESSUS_REPORTS_DIR=/app/reports
 
 # Run the MCP server
 CMD ["python", "nessus_mcp_server.py"]

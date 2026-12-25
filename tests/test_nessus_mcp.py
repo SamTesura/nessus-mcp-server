@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Test suite for Nessus MCP Server
-Run basic connectivity and functionality tests
+Connection check for a real Nessus: run it by hand with your own config.
+The automated tests are in test_server.py.
 """
 
 import json
@@ -54,19 +54,19 @@ def session_for(config):
 
 
 def load_config():
-    """Load configuration from config.json"""
+    """Load configuration from nessus_mcp_config.json"""
     config_paths = [
-        Path("config.json"),
-        Path("config/config.json"),
-        Path("/app/config/config.json")
+        Path("nessus_mcp_config.json"),
+        Path("config/nessus_mcp_config.json"),
+        Path("/app/config/nessus_mcp_config.json")
     ]
     
     for config_path in config_paths:
         if config_path.exists():
-            with open(config_path) as f:
+            with open(config_path, encoding='utf-8-sig') as f:
                 return json.load(f)
     
-    print("Error: config.json not found")
+    print("Error: nessus_mcp_config.json not found")
     print("Searched locations:")
     for path in config_paths:
         print(f"  - {path}")
@@ -85,7 +85,7 @@ def test_connection(config):
         }
         
         response = session_for(config).get(
-            f"{config['nessus_url']}/server/properties",
+            f"{config['url']}/server/properties",
             headers=headers,
             timeout=10
         )
@@ -119,7 +119,7 @@ def test_list_scans(config):
         }
         
         response = session_for(config).get(
-            f"{config['nessus_url']}/scans",
+            f"{config['url']}/scans",
             headers=headers,
             timeout=10
         )
@@ -157,7 +157,7 @@ def test_list_policies(config):
         }
         
         response = session_for(config).get(
-            f"{config['nessus_url']}/policies",
+            f"{config['url']}/policies",
             headers=headers,
             timeout=10
         )
@@ -193,7 +193,7 @@ def test_list_scanners(config):
         }
         
         response = session_for(config).get(
-            f"{config['nessus_url']}/scanners",
+            f"{config['url']}/scanners",
             headers=headers,
             timeout=10
         )
@@ -223,7 +223,7 @@ def main():
     
     # Load configuration
     config = load_config()
-    print(f"\nTesting Nessus at: {config['nessus_url']}")
+    print(f"\nTesting Nessus at: {config['url']}")
     tls = 'pinned fingerprint' if config.get('tls_fingerprint') else config.get('verify_ssl', True)
     print(f"SSL Verification: {tls}")
     

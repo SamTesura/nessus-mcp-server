@@ -1,5 +1,7 @@
 requests>=2.31.0
-mcp>=0.9.0
+# 2.x only: the server registers its tools the way 2.x expects, and 1.x differs
+mcp>=2.3,<3
+jsonschema>=4.20
 # requests trusts certifi's CA bundle; 2026.10.19 fixes GHSA-6q48-6c7w-9gw2
 # (drops the root behind the compromised eMudhra/emSign CAs)
 certifi>=2026.10.19

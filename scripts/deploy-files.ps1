@@ -34,7 +34,7 @@ $requiredFiles = @(
     "nessus_mcp_server.py",
     "requirements.txt",
     "Dockerfile",
-    "config.json"
+    "nessus_mcp_config.json"
 )
 
 $optionalFiles = @(
@@ -55,6 +55,8 @@ foreach ($file in $requiredFiles) {
     if (Test-Path $filePath) {
         Write-Host "  Found: $file" -ForegroundColor Green
         $foundFiles += $file
+    } elseif ($file -eq "nessus_mcp_config.json" -and (Test-Path (Join-Path $destDir $file))) {
+        Write-Host "  Already installed: $file" -ForegroundColor Green
     } else {
         Write-Host "  Missing: $file" -ForegroundColor Red
         $missingFiles += $file
@@ -85,6 +87,12 @@ Write-Host ""
 foreach ($file in ($requiredFiles + $optionalFiles)) {
     $sourcePath = Join-Path $currentDir $file
     $destPath = Join-Path $destDir $file
+    
+    # Never replace a config that already holds your keys
+    if ($file -eq "nessus_mcp_config.json" -and (Test-Path $destPath)) {
+        Write-Host "  Kept yours: $file" -ForegroundColor Green
+        continue
+    }
     
     if (Test-Path $sourcePath) {
         try {
@@ -129,7 +137,7 @@ if ($allFilesPresent) {
     Write-Host "   docker build --pull -t nessus-mcp-server ." -ForegroundColor Gray
     Write-Host ""
     Write-Host "2. Configure Claude Desktop" -ForegroundColor White
-    Write-Host "   See COMPLETE_INSTALLATION_GUIDE.md for details" -ForegroundColor Gray
+    Write-Host "   See docs/installation.md for details" -ForegroundColor Gray
     Write-Host ""
     Write-Host "3. Restart Claude Desktop" -ForegroundColor White
     Write-Host ""

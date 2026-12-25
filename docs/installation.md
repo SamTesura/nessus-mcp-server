@@ -50,7 +50,15 @@ Optional files:
 Get-ChildItem "C:\Program Files\nessus_mcp_server"
 ```
 
-Expected output should show at minimum:
+The config holds your API keys, and other accounts on the computer can read this folder by default. In PowerShell as Administrator, limit it to your account, the system and administrators:
+
+```powershell
+icacls "C:\Program Files\nessus_mcp_server" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
+
+If you open the Administrator window with a different account, write your everyday user name in place of `${env:USERNAME}`.
+
+Expected output of the file list should show at minimum:
 ```
 Dockerfile
 nessus_mcp_server.py
@@ -103,7 +111,9 @@ Add this configuration:
         "-i",
         "--add-host=host.docker.internal:host-gateway",
         "-v",
-        "C:/Program Files/nessus_mcp_server:/app/config",
+        "C:/Program Files/nessus_mcp_server:/app/config:ro",
+        "-v",
+        "C:/Users/YOUR_NAME/nessus_reports:/app/reports",
         "nessus-mcp-server"
       ]
     }
@@ -114,6 +124,8 @@ Add this configuration:
 **Important**: If you already have other MCP servers, add the "nessus" section inside the existing "mcpServers" object.
 
 > The Dockerfile bakes in `NESSUS_CONFIG_PATH=/app/config/nessus_mcp_config.json`. If you mount your config at a different path or filename, override it via `-e NESSUS_CONFIG_PATH=/your/path/your_file.json` in the args.
+
+Replace `YOUR_NAME` with your Windows user name. `:ro` keeps the container from changing the folder with your API keys. Exported reports go to the second folder; without that line they are lost when Claude closes.
 
 ### Step 7: Restart Claude Desktop
 
@@ -137,6 +149,40 @@ List my Nessus scans
 ```
 What scan policies are available?
 ```
+
+---
+
+## Choose what Claude may do
+
+Both settings are in `nessus_mcp_config.json`. Without them, Claude can only read. Restart Claude Desktop after a change.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `read_only` | `true` | Claude can read scans and export reports. `false` also lets it create, start, pause, stop and **delete** scans |
+| `allowed_targets` | `[]` (none) | The only targets Claude may scan: see below |
+
+```json
+"read_only": false,
+"allowed_targets": ["192.168.1.0/24", "lab.example.com"]
+```
+
+List only what you are authorized to scan. Entries can be IPs, networks (`/24`), ranges (`10.0.0.1-20`) and hostnames. The server checks new scans, and it also asks Nessus what an existing scan targets before it starts or resumes one. It refuses scans whose targets come from a file or a group.
+
+> **Nessus Essentials, Professional and Expert:** Tenable doesn't allow creating or starting scans directly through the API, so Nessus may refuse even when these settings allow it. Start scans in the Nessus web page and let Claude read the results.
+
+---
+
+## Stop or Remove the Server
+
+The container ends when Claude Desktop closes. A scan that is running in Nessus goes on until it finishes or you stop it there. `docker ps --filter ancestor=nessus-mcp-server` should then list nothing; if it does list one, stop it with `docker stop <container-id>`.
+
+To remove the server completely:
+
+1. Delete the `nessus` entry from `claude_desktop_config.json` and restart Claude Desktop.
+2. **Revoke the API keys.** Removing the server doesn't cancel them. In Nessus, open your account settings, go to **API Keys** and generate new ones, which cancels the old pair. Don't save the new ones anywhere.
+3. Delete `nessus_mcp_config.json`, which holds the keys.
+4. Remove the image: `docker rmi nessus-mcp-server`.
+5. Reports stay in your `nessus_reports` folder. Delete them if you no longer need them.
 
 ---
 
@@ -197,6 +243,8 @@ cd "C:\Program Files\nessus_mcp_server"
   "access_key": "YOUR_KEY_HERE",
   "secret_key": "YOUR_KEY_HERE",
   "tls_fingerprint": "PASTE_THE_NESSUS_CERTIFICATE_SHA256_FINGERPRINT",
+  "read_only": true,
+  "allowed_targets": [],
   "scan_defaults": {
     "policy_id": null,
     "folder_id": null,
@@ -213,7 +261,7 @@ cd "C:\Program Files\nessus_mcp_server"
     "poll_interval": 15
   }
 }
-'@ | Out-File "nessus_mcp_config.json" -Encoding utf8
+'@ | Out-File "nessus_mcp_config.json" -Encoding utf8 -NoClobber
 
 # Build
 docker build --pull -t nessus-mcp-server .
@@ -230,7 +278,7 @@ If Docker continues to cause issues, you can run the server directly:
 
 ```powershell
 # Install dependencies
-pip install requests mcp
+pip install -r requirements.txt
 
 # Update nessus_mcp_config.json to use localhost
 # Change "url" to "https://localhost:8834"
@@ -248,6 +296,20 @@ pip install requests mcp
   }
 }
 ```
+
+---
+
+## Changes That Can Affect Troubleshooting
+
+### December 2026: the tools work, and start read-only
+
+Rebuild the image and restart Claude Desktop to get this version.
+
+- **Tools now appear in Claude.** Before, the server connected but Claude got "Method not found", because the tools were never registered.
+- **Read-only by default**, and scans only reach `allowed_targets`. See [Choose what Claude may do](#choose-what-claude-may-do).
+- **`mcp` 2.x is required** (`mcp>=2.3,<3`). Running without Docker, update with `pip install -r requirements.txt`.
+- **The config folder is mounted read-only** (`:ro`), and reports have a folder of their own. Update both `-v` lines in `claude_desktop_config.json`: without the second one, reports are lost when Claude closes.
+- **One config name everywhere:** `nessus_mcp_config.json`, with the address under `url`. The helper script and some guides said `config.json` and `nessus_url`, which the server never read.
 
 ---
 
@@ -279,7 +341,9 @@ You'll know it's working when:
 ## Next Steps After Setup
 
 Once working, try:
-1. Create a scan: "Create a basic network scan for 192.168.1.0/24"
-2. Check results: "Show me vulnerabilities from my latest scan"
-3. Generate report: "Create a PDF report of critical vulnerabilities"
+1. Check results: "Show me vulnerabilities from my latest scan"
+2. Generate report: "Create a PDF report of critical vulnerabilities"
+
+With scans turned on and the target in `allowed_targets`:
+3. Create a scan: "Create a basic network scan for 192.168.1.0/24"
 4. Run workflow: "Run a full scan on 10.0.0.1 and summarize findings"
