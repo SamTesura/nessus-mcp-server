@@ -55,7 +55,7 @@ class TargetAllowlist:
             try:
                 self.networks.extend(self._networks(entry))
             except (ValueError, TypeError):
-                if re.fullmatch(r'[\d.-]*', entry) or not re.fullmatch(r'[A-Za-z0-9.-]+', entry):
+                if re.fullmatch(r'[\d.-]*', entry) or not re.fullmatch(r'[A-Za-z0-9._-]+', entry):
                     raise ValueError(
                         f"allowed_targets: {entry!r} is not an IP, network, range or hostname"
                     ) from None
@@ -64,6 +64,9 @@ class TargetAllowlist:
     @staticmethod
     def _networks(target: str) -> list:
         """The networks an IP, CIDR or range (10.0.0.1-20, 10.0.0.1-10.0.0.20) covers."""
+        # ipaddress takes any text after a %, which Nessus could read as another target.
+        if '%' in target:
+            raise ValueError("write IPv6 addresses without a zone (%...)")
         # A mask after the slash (/0.0.0.255) can be read in two ways; a prefix length can't.
         if '/' in target and not re.fullmatch(r'[^/]+/[0-9]{1,3}', target):
             raise ValueError("write networks with a prefix length, e.g. 10.0.0.0/24")
@@ -374,9 +377,10 @@ class NessusMCPServer:
     def __init__(self):
         self.nessus: Optional[NessusClient] = None
         self.config: Dict[str, Any] = {}
-        # scan_workflow and quick_scan hold a thread while they wait. A low limit leaves
-        # threads for the other tools, stop_scan above all.
+        # These tools hold a thread while they wait. A low limit leaves threads for the
+        # others, stop_scan above all.
         self._waiting_scans = threading.BoundedSemaphore(2)
+        self._waiting_exports = threading.BoundedSemaphore(2)
         self.output_dir = Path(os.environ.get('NESSUS_REPORTS_DIR') or Path.home() / "nessus_reports")
         
         # Load configuration
@@ -832,13 +836,14 @@ class NessusMCPServer:
                 arguments['host_id']
             )
         elif name == "export_scan":
-            return await self._export_scan(
-                arguments['scan_id'],
-                arguments.get('format', 'pdf'),
-                arguments.get('filename')
-            )
+            with self._waiting(self._waiting_exports, "exports", "Try"):
+                return await self._export_scan(
+                    arguments['scan_id'],
+                    arguments.get('format', 'pdf'),
+                    arguments.get('filename')
+                )
         elif name == "scan_workflow":
-            with self._waiting_scan():
+            with self._waiting(self._waiting_scans, "scans", "Use create_scan and launch_scan, or try"):
                 return await self._scan_workflow(
                     arguments['name'],
                     arguments['targets'],
@@ -846,20 +851,18 @@ class NessusMCPServer:
                     arguments.get('export_format', 'pdf')
                 )
         elif name == "quick_scan":
-            with self._waiting_scan():
+            with self._waiting(self._waiting_scans, "scans", "Use create_scan and launch_scan, or try"):
                 return await self._quick_scan(arguments['targets'])
         raise ValueError(f"Unknown tool: {name}")
     
     @contextmanager
-    def _waiting_scan(self):
-        if not self._waiting_scans.acquire(blocking=False):
-            raise RuntimeError(
-                "Two scans are already being waited for. Use create_scan and launch_scan, or try again later."
-            )
+    def _waiting(self, slots: threading.BoundedSemaphore, what: str, advice: str):
+        if not slots.acquire(blocking=False):
+            raise RuntimeError(f"Two {what} are already being waited for. {advice} again later.")
         try:
             yield
         finally:
-            self._waiting_scans.release()
+            slots.release()
     
     def _check_scan_targets(self, scan_id: int) -> None:
         """Refuse to start an existing scan unless it can only reach allowed targets."""
@@ -1391,17 +1394,22 @@ async def main():
     from mcp.server.stdio import stdio_server
 
     logger.info("MCP server ready on stdio, waiting for client (e.g. Claude Desktop) to send requests...")
-    async with stdio_server() as (read_stream, write_stream):
-        await server.server.run(
-            read_stream,
-            write_stream,
-            server.server.create_initialization_options()
-        )
+    status = 0
+    try:
+        async with stdio_server() as (read_stream, write_stream):
+            await server.server.run(
+                read_stream,
+                write_stream,
+                server.server.create_initialization_options()
+            )
+    except BaseException as e:  # e.g. a broken pipe, when the client crashed
+        logger.error(f"Connection to the client ended: {e!r}")
+        status = 1
     
     # The client is gone. End now, or a tool still waiting for a scan would keep this
     # process, and its container, alive for up to an hour.
     logging.shutdown()
-    os._exit(0)
+    os._exit(status)
 
 
 if __name__ == "__main__":

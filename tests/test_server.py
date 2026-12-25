@@ -9,6 +9,7 @@ Nothing outside this machine is contacted. Needs the openssl command.
 import asyncio
 import hashlib
 import json
+import os
 import re
 import ssl
 import subprocess
@@ -202,7 +203,8 @@ def test_waiting_for_a_scan_does_not_block_other_tools(talk, monkeypatch):
     assert not stopped.is_error
 
 
-def test_server_ends_when_the_client_leaves(nessus, tmp_path, monkeypatch):
+@pytest.mark.parametrize("crash", [False, True])
+def test_server_ends_when_the_client_leaves(crash, nessus, tmp_path, monkeypatch):
     monkeypatch.setattr(FakeNessus, "status", "running")
     path = tmp_path / "config.json"
     path.write_text(json.dumps({**nessus, "access_key": "a1", "secret_key": "s1", **ALLOWED}))
@@ -214,8 +216,8 @@ def test_server_ends_when_the_client_leaves(nessus, tmp_path, monkeypatch):
         {"id": 2, "method": "tools/call", "params": {"name": "quick_scan", "arguments": {"targets": "10.0.0.5"}}},
     ]
     with subprocess.Popen(
-        [sys.executable, str(ROOT / "nessus_mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-        env={"NESSUS_CONFIG_PATH": str(path), "NESSUS_REPORTS_DIR": str(tmp_path / "reports")},
+        [sys.executable, str(ROOT / "nessus_mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env={**os.environ, "NESSUS_CONFIG_PATH": str(path), "NESSUS_REPORTS_DIR": str(tmp_path / "reports")},
     ) as server:
         try:
             for message in messages:
@@ -225,6 +227,9 @@ def test_server_ends_when_the_client_leaves(nessus, tmp_path, monkeypatch):
             while not any(c[1].endswith("/launch") for c in FakeNessus.calls):
                 assert time.monotonic() < deadline
                 time.sleep(0.05)
+            if crash:  # nobody reads the answer to this one
+                server.stdout.close()
+                server.stdin.write(b'{"jsonrpc": "2.0", "id": 3, "method": "tools/list"}\n')
             server.stdin.close()
             server.wait(8)
         finally:
@@ -286,10 +291,11 @@ def test_config_mistakes_are_named_without_showing_the_keys(tmp_path, monkeypatc
     ("10.0.0.0/23", False), ("0.0.0.0/0", False), ("10.0.0.250-10.0.1.5", False), ("10.0.1.1", False),
     ("other.test", False), ("lab.test[192.0.2.1]", False), ("10.0.0.5;192.0.2.1", False), ("fd01::5", False),
     ("10.0.0.20-10.0.0.1", False), ("10.0.0.5-fd00::5", False), ("10.0.0.5/0.0.0.255", False),
-    ("10.0.0.0/255.255.255.0", False), ("10.1.0.7", True), ("10.1.0.21", False), ("", False), (" , ", False),
+    ("10.0.0.0/255.255.255.0", False), ("fd00::1%x[192.0.2.1]", False), ("fd00::1%1", False),
+    ("my_host", True), ("10.1.0.7", True), ("10.1.0.21", False), ("", False), (" , ", False),
 ])
 def test_allowlist(targets, allowed):
-    allowlist = TargetAllowlist(["10.0.0.0/24", "Lab.Test", "fd00::/64", "10.1.0.1-20"])
+    allowlist = TargetAllowlist(["10.0.0.0/24", "Lab.Test", "fd00::/64", "10.1.0.1-20", "my_host"])
     if allowed:
         allowlist.check(targets)
     else:
