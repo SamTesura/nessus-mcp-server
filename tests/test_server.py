@@ -14,6 +14,7 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,33 +25,38 @@ from mcp.client.stdio import stdio_client
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from nessus_mcp_server import CHANGE_TOOLS, TargetAllowlist  # noqa: E402
+from nessus_mcp_server import CHANGE_TOOLS, NessusClient, NessusMCPServer, TargetAllowlist  # noqa: E402
 
 READ_TOOLS = {
     "get_server_info", "list_scans", "get_scan_details", "get_scan_status", "list_templates",
     "list_policies", "get_vulnerabilities", "get_vulnerability_details", "get_host_vulnerabilities",
     "export_scan",
 }
-# What the fake says each scan targets: (in its settings, in its last run).
+# What the fake says each scan targets: (its settings, its last run).
+OK, BAD = "10.0.0.7, lab.test", "10.0.0.7, 192.0.2.1"
 SCANS = {
-    1: ("10.0.0.5", None),
-    2: ("192.0.2.1", None),
-    3: (None, "10.0.0.7, lab.test"),
-    4: (None, None),
-    5: ("10.0.0.5", "192.0.2.1"),
-    6: ("10.0.0.5,192.0.2.1", None),
+    1: ({"text_targets": OK}, OK),
+    2: ({"text_targets": BAD}, OK),
+    3: ({"text_targets": ""}, OK),
+    4: ({"text_targets": OK, "file_targets": "list.txt"}, OK),
+    5: ({"text_targets": OK, "target_groups": [3]}, OK),
+    6: ({"text_targets": OK, "file_targets": ""}, BAD),
+    7: ({"text_targets": OK}, None),
+    8: ({"file_targets": "10.0.0.5"}, OK),
+    9: ({"text_targets": OK, "agent_group_id": ["1"]}, OK),
 }
 
 
 class FakeNessus(BaseHTTPRequestHandler):
     calls = []
+    status = "completed"
 
     def answer(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or "null")
         FakeNessus.calls.append((self.command, self.path, body))
         scan = re.match(r"/(?:editor/scan|scans)/(\d+)", self.path)
-        settings, last_run = SCANS.get(int(scan[1]), (None, None)) if scan else (None, None)
+        settings, last_run = SCANS.get(int(scan[1]), ({}, None)) if scan else ({}, None)
         if self.path.endswith("/download"):
             return self.reply(b"report")
         self.reply(json.dumps(
@@ -61,10 +67,10 @@ class FakeNessus(BaseHTTPRequestHandler):
             {"scans": [{"id": 1, "name": "Lab"}]} if self.path == "/scans" else
             {"file": 3} if self.path.endswith("/export") else
             {"status": "ready"} if self.path.endswith("/status") else
-            {"settings": {"basic": {"inputs": [{"id": "name", "default": "x"},
-                                               {"id": "text_targets", "default": settings}]}}}
+            {"settings": {"basic": {"inputs": [{"id": "name", "default": "x"}] + [
+                {"id": name, "default": value} for name, value in settings.items()]}}}
             if self.path.startswith("/editor/") else
-            {"info": {"status": "completed", "targets": last_run}, "hosts": [], "vulnerabilities": []}
+            {"info": {"status": self.status, "targets": last_run}, "hosts": [], "vulnerabilities": []}
         ).encode())
 
     def reply(self, data):
@@ -100,10 +106,14 @@ def nessus(tmp_path_factory):
 @pytest.fixture
 def talk(nessus, tmp_path):
     """Start the server with a config, and return its tools and the answers to some calls."""
-    def run(calls=(), encoding="utf-8", **config):
+    def run(calls=(), encoding="utf-8", use=None, **config):
+        settings = {**nessus, "access_key": "a1", "secret_key": "s1", **config}
         path = tmp_path / "config.json"
-        path.write_text(json.dumps({**nessus, "access_key": "a", "secret_key": "s", **config}), encoding=encoding)
+        path.write_text(json.dumps(settings), encoding=encoding)
         env = {"NESSUS_CONFIG_PATH": str(path), "NESSUS_REPORTS_DIR": str(tmp_path / "reports")}
+
+        async def ask(client):
+            return [await client.call_tool(name, arguments) for name, arguments in calls]
 
         async def session():
             params = StdioServerParameters(command=sys.executable, args=[str(ROOT / "nessus_mcp_server.py")], env=env)
@@ -111,7 +121,7 @@ def talk(nessus, tmp_path):
                 await client.initialize()
                 tools = {t.name: t for t in (await client.list_tools()).tools}
                 FakeNessus.calls.clear()
-                return tools, [await client.call_tool(name, arguments) for name, arguments in calls]
+                return tools, await (use or ask)(client)
 
         return asyncio.run(asyncio.wait_for(session(), 60))
     return run
@@ -139,6 +149,12 @@ def test_read_only_is_the_default(talk):
     assert changes() == []
 
 
+def test_unknown_template_is_refused(talk):
+    scan = {"name": "x", "targets": "10.0.0.5"}
+    _, results = talk([("create_scan", {**scan, "template": t}) for t in ("nope", "", "bas", "Basic")], **ALLOWED)
+    assert [r.is_error for r in results] == [True, True, True, False]
+
+
 def test_hints(talk):
     tools, _ = talk(**ALLOWED)
     assert set(tools) == READ_TOOLS | set(CHANGE_TOOLS)
@@ -157,11 +173,62 @@ def test_new_scans_only_reach_allowed_targets(talk):
     assert created == ["10.0.0.5,lab.test"] * 3
 
 
-@pytest.mark.parametrize("tool, action", [("launch_scan", "launch"), ("resume_scan", "resume")])
-def test_existing_scans_are_checked_before_they_start(talk, tool, action):
+@pytest.mark.parametrize("tool, action, passes", [("launch_scan", "launch", [1, 6, 7]), ("resume_scan", "resume", [1])])
+def test_existing_scans_are_checked_before_they_start(talk, tool, action, passes):
     _, results = talk([(tool, {"scan_id": n}) for n in SCANS], **ALLOWED)
-    assert [n for n, r in zip(SCANS, results) if not r.is_error] == [1, 3]
-    assert changes() == [("POST", f"/scans/1/{action}"), ("POST", f"/scans/3/{action}")]
+    assert [n for n, r in zip(SCANS, results) if not r.is_error] == passes
+    assert changes() == [("POST", f"/scans/{n}/{action}") for n in passes]
+
+
+def test_waiting_for_a_scan_does_not_block_other_tools(talk, monkeypatch):
+    monkeypatch.setattr(FakeNessus, "status", "running")
+
+    quick = ("quick_scan", {"targets": "10.0.0.5"})
+
+    async def use(client):
+        waiting = [asyncio.create_task(client.call_tool(*quick)) for _ in range(2)]
+        while len([c for c in FakeNessus.calls if c[1].endswith("/launch")]) < 2:
+            await asyncio.sleep(0.05)
+        third = await client.call_tool(*quick)
+        stopped = await client.call_tool("stop_scan", {"scan_id": 9})
+        assert not any(task.done() for task in waiting)
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+        return third, stopped
+
+    third, stopped = talk(use=use, **ALLOWED)[1]
+    assert third.is_error and "already being waited for" in third.content[0].text
+    assert not stopped.is_error
+
+
+def test_server_ends_when_the_client_leaves(nessus, tmp_path, monkeypatch):
+    monkeypatch.setattr(FakeNessus, "status", "running")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({**nessus, "access_key": "a1", "secret_key": "s1", **ALLOWED}))
+    FakeNessus.calls.clear()
+    messages = [
+        {"id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+        {"method": "notifications/initialized"},
+        {"id": 2, "method": "tools/call", "params": {"name": "quick_scan", "arguments": {"targets": "10.0.0.5"}}},
+    ]
+    with subprocess.Popen(
+        [sys.executable, str(ROOT / "nessus_mcp_server.py")], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        env={"NESSUS_CONFIG_PATH": str(path), "NESSUS_REPORTS_DIR": str(tmp_path / "reports")},
+    ) as server:
+        try:
+            for message in messages:
+                server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+            server.stdin.flush()
+            deadline = time.monotonic() + 15
+            while not any(c[1].endswith("/launch") for c in FakeNessus.calls):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            server.stdin.close()
+            server.wait(8)
+        finally:
+            server.kill()
 
 
 def test_without_allowed_targets_nothing_can_be_scanned(talk):
@@ -180,7 +247,7 @@ def test_arguments_are_checked(talk):
 
 
 def test_reports_stay_in_their_folder(talk, tmp_path):
-    names = ["../escaped", "/tmp/escaped", "a/b", "a\\b", "..", "", "line\n", "c:x"]
+    names = ["../escaped", "/tmp/escaped", "a/b", "a\\b", "..", "", "line\n", "c:x", "NUL", "com1.x"]
     _, results = talk([("export_scan", {"scan_id": 1, "filename": n}) for n in names]
                       + [("export_scan", {"scan_id": 1, "filename": "Lab 1.2_final", "format": "csv"})] * 2
                       + [("export_scan", {"scan_id": 1})])
@@ -195,10 +262,22 @@ def test_config_saved_by_powershell_is_read(talk):
 
 
 @pytest.mark.parametrize("config", [{"read_only": "false"}, {"allowed_targets": "10.0.0.0/24"},
-                                    {"allowed_targets": ["http://x/"]}])
+                                    {"allowed_targets": "10"}, {"allowed_targets": [5]},
+                                    {"allowed_targets": ["http://x/"]}, {"allowed_targets": ["10.0.0"]},
+])
 def test_unclear_limits_stop_the_server(talk, config):
     with pytest.raises(BaseException):  # noqa: B017, PT011 - the client reports a closed connection
         talk(**config)
+
+
+def test_config_mistakes_are_named_without_showing_the_keys(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="secret_key") as error:
+        NessusClient("https://127.0.0.1", "abc123", "topsecret\n")
+    assert "topsecret" not in str(error.value)
+    (tmp_path / "config.json").write_text('{"nessus_url": "https://127.0.0.1", "access_key": "a", "secret_key": "s"}')
+    monkeypatch.setenv("NESSUS_CONFIG_PATH", str(tmp_path / "config.json"))
+    with pytest.raises(ValueError, match='rename it to "url"'):
+        NessusMCPServer()
 
 
 @pytest.mark.parametrize("targets, allowed", [
@@ -206,10 +285,11 @@ def test_unclear_limits_stop_the_server(talk, config):
     ("LAB.test", True), ("10.0.0.1\n10.0.0.2", True), ("fd00::5", True),
     ("10.0.0.0/23", False), ("0.0.0.0/0", False), ("10.0.0.250-10.0.1.5", False), ("10.0.1.1", False),
     ("other.test", False), ("lab.test[192.0.2.1]", False), ("10.0.0.5;192.0.2.1", False), ("fd01::5", False),
-    ("10.0.0.20-10.0.0.1", False), ("10.0.0.5-fd00::5", False), ("", False), (" , ", False),
+    ("10.0.0.20-10.0.0.1", False), ("10.0.0.5-fd00::5", False), ("10.0.0.5/0.0.0.255", False),
+    ("10.0.0.0/255.255.255.0", False), ("10.1.0.7", True), ("10.1.0.21", False), ("", False), (" , ", False),
 ])
 def test_allowlist(targets, allowed):
-    allowlist = TargetAllowlist(["10.0.0.0/24", "Lab.Test", "fd00::/64"])
+    allowlist = TargetAllowlist(["10.0.0.0/24", "Lab.Test", "fd00::/64", "10.1.0.1-20"])
     if allowed:
         allowlist.check(targets)
     else:

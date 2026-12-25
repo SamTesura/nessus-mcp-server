@@ -63,7 +63,7 @@ def load_config():
     
     for config_path in config_paths:
         if config_path.exists():
-            with open(config_path) as f:
+            with open(config_path, encoding='utf-8-sig') as f:
                 return json.load(f)
     
     print("Error: nessus_mcp_config.json not found")
