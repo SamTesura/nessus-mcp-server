@@ -3,6 +3,8 @@
   "access_key": "YOUR_KEY_HERE",
   "secret_key": "YOUR_KEY_HERE",
   "tls_fingerprint": "PASTE_THE_NESSUS_CERTIFICATE_SHA256_FINGERPRINT",
+  "read_only": true,
+  "allowed_targets": [],
   "scan_defaults": {
     "policy_id": null,
     "folder_id": null,

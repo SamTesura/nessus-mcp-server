@@ -6,18 +6,21 @@ Model Context Protocol server for vulnerability scanning with Nessus
 
 import json
 import asyncio
+import ipaddress
 import logging
 import re
 import time
 import os
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 from pathlib import Path
 from urllib.parse import urlparse
 
+import jsonschema
 import requests
 from requests.adapters import HTTPAdapter
 from mcp.server import Server
-from mcp.types import Tool, TextContent, ImageContent, EmbeddedResource
+from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -33,6 +36,58 @@ def normalize_fingerprint(value: str) -> str:
             "certificate: 64 hex digits, colons optional (see docs/troubleshooting.md)"
         )
     return fingerprint
+
+
+class TargetAllowlist:
+    """The hosts and networks scans may touch, from "allowed_targets" in the config.
+
+    Empty means no target is allowed.
+    """
+
+    def __init__(self, entries: List[str]):
+        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+            raise ValueError('allowed_targets must be a list of strings, e.g. ["192.168.1.0/24"]')
+        self.networks = []
+        self.hosts = set()
+        for entry in entries:
+            try:
+                self.networks.append(ipaddress.ip_network(entry.strip(), strict=False))
+            except ValueError:
+                if not re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?', entry.strip()):
+                    raise ValueError(f"allowed_targets: {entry!r} is not an IP, network or hostname") from None
+                self.hosts.add(entry.strip().lower())
+
+    @staticmethod
+    def _networks(target: str) -> list:
+        """The networks an IP, CIDR or range (10.0.0.1-20, 10.0.0.1-10.0.0.20) covers."""
+        first, dash, last = target.partition('-')
+        if not dash:
+            return [ipaddress.ip_network(target, strict=False)]
+        start = ipaddress.ip_address(first)
+        if last.isdigit():
+            last = f"{first.rpartition('.')[0]}.{last}"
+        return list(ipaddress.summarize_address_range(start, ipaddress.ip_address(last)))
+
+    def check(self, targets: str) -> str:
+        """Return targets as a clean comma-separated list; raise unless all are allowed."""
+        items = [t for t in re.split(r'[,\s]+', targets) if t]
+        if not items:
+            raise ValueError("No targets given")
+        for item in items:
+            if item.lower() in self.hosts:
+                continue
+            try:
+                networks = self._networks(item)
+            except (ValueError, TypeError):
+                networks = []
+            if not networks or not all(
+                any(n.version == a.version and n.subnet_of(a) for a in self.networks) for n in networks
+            ):
+                raise PermissionError(
+                    f"Target {item!r} is not allowed. Add it to allowed_targets in the server's "
+                    "config file if you are authorized to scan it."
+                )
+        return ','.join(items)
 
 
 class PinnedCertAdapter(HTTPAdapter):
@@ -168,6 +223,24 @@ class NessusClient:
         
         return self._request('POST', '/scans', data)
     
+    def get_scan_targets(self, scan_id: int) -> List[str]:
+        """Every target list Nessus reports for a scan: its settings and its last run."""
+        found = []
+
+        def collect(node: Any) -> None:
+            if isinstance(node, dict):
+                if node.get('id') in ('text_targets', 'file_targets'):
+                    found.append(node.get('value') or node.get('default'))
+                for child in node.values():
+                    collect(child)
+            elif isinstance(node, list):
+                for child in node:
+                    collect(child)
+
+        collect(self._request('GET', f'/editor/scan/{scan_id}'))
+        found.append(self.get_scan_details(scan_id).get('info', {}).get('targets'))
+        return [str(targets) for targets in found if targets]
+
     def launch_scan(self, scan_id: int) -> Dict:
         return self._request('POST', f'/scans/{scan_id}/launch')
     
@@ -266,24 +339,64 @@ class NessusClient:
             time.sleep(2)
 
 
+# What each tool does, as hints a client can use to decide which calls to confirm.
+_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
+_CHANGE = ToolAnnotations(readOnlyHint=False, destructiveHint=False)
+_DESTROY = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
+
+# Tools that start, change or delete scans. Offered only with "read_only": false.
+CHANGE_TOOLS = {
+    'create_scan': _CHANGE,
+    'launch_scan': _CHANGE,
+    'pause_scan': _CHANGE,
+    'resume_scan': _CHANGE,
+    'scan_workflow': _CHANGE,
+    'quick_scan': _CHANGE,
+    'stop_scan': _DESTROY,
+    'delete_scan': _DESTROY,
+}
+
+
 class NessusMCPServer:
     """MCP Server for Nessus"""
     
     def __init__(self):
-        self.server = Server("nessus-mcp")
         self.nessus: Optional[NessusClient] = None
         self.config: Dict[str, Any] = {}
-        self.output_dir = Path.home() / "nessus_reports"
-        
-        # Register handlers
-        self.server.list_tools = self.list_tools
-        self.server.call_tool = self.call_tool
+        self.output_dir = Path(os.environ.get('NESSUS_REPORTS_DIR') or Path.home() / "nessus_reports")
         
         # Load configuration
         self.load_config()
         
+        self.server = Server(
+            "nessus-mcp",
+            instructions=(
+                'Read-only: scans can be read and exported, not started, changed or deleted. The '
+                'operator can change that with "read_only": false in the server\'s config file.'
+                if self.read_only else
+                "Scans can be started, changed and deleted. Only targets in allowed_targets are accepted."
+            ),
+            on_list_tools=self._on_list_tools,
+            on_call_tool=self._on_call_tool,
+        )
+        
         # Create output directory
-        self.output_dir.mkdir(exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+    
+    async def _on_list_tools(self, ctx, params) -> ListToolsResult:
+        return ListToolsResult(tools=await self.list_tools())
+    
+    async def _on_call_tool(self, ctx, params) -> CallToolResult:
+        try:
+            # The tools block while they wait for Nessus, up to an hour in scan_workflow.
+            # In a thread of its own, a call leaves the connection free for others.
+            content = await asyncio.to_thread(
+                lambda: asyncio.run(self.call_tool(params.name, params.arguments or {}))
+            )
+            return CallToolResult(content=content)
+        except Exception as e:
+            logger.error(f"Error calling tool {params.name}: {e}")
+            return CallToolResult(content=[TextContent(type="text", text=f"Error: {e}")], isError=True)
     
     def load_config(self):
         """Load configuration from file"""
@@ -300,7 +413,8 @@ class NessusMCPServer:
         
         for config_path in config_paths:
             if config_path.exists():
-                with open(config_path) as f:
+                # utf-8-sig: PowerShell's Out-File starts the file with a byte order mark.
+                with open(config_path, encoding='utf-8-sig') as f:
                     self.config = json.load(f)
                 logger.info(f"Loaded configuration from {config_path}")
                 break
@@ -308,6 +422,13 @@ class NessusMCPServer:
             raise FileNotFoundError(
                 "Configuration file not found. Please create nessus_mcp_config.json"
             )
+        
+        # Both limits fail closed: a config without them allows reading only.
+        self.read_only = self.config.get('read_only', True)
+        if not isinstance(self.read_only, bool):
+            raise ValueError("read_only must be true or false, without quotes")
+        self.allowed_targets = TargetAllowlist(self.config.get('allowed_targets', []))
+        logger.info("Read-only mode" if self.read_only else "Scans can be started, changed and deleted")
         
         # Initialize Nessus client
         self.nessus = NessusClient(
@@ -328,8 +449,8 @@ class NessusMCPServer:
             raise
     
     async def list_tools(self) -> List[Tool]:
-        """List available MCP tools"""
-        return [
+        """List the MCP tools that the current mode allows"""
+        tools = [
             # Server Information
             Tool(
                 name="get_server_info",
@@ -575,7 +696,8 @@ class NessusMCPServer:
                         },
                         "filename": {
                             "type": "string",
-                            "description": "Optional custom filename (without extension)"
+                            "description": "Optional custom filename: letters, digits, spaces, dots, dashes and underscores, without extension",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}$"
                         }
                     },
                     "required": ["scan_id"]
@@ -627,75 +749,110 @@ class NessusMCPServer:
                 }
             ),
         ]
+        for tool in tools:
+            tool.annotations = CHANGE_TOOLS.get(tool.name, _READ)
+        # Exporting changes no scan, but it does save a file.
+        next(t for t in tools if t.name == 'export_scan').annotations = _CHANGE
+        return [t for t in tools if not (self.read_only and t.name in CHANGE_TOOLS)]
     
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> List[TextContent]:
-        """Call a specific tool"""
+        """Check the arguments against the tool's schema, then call it"""
+        tool = next((t for t in await self.list_tools() if t.name == name), None)
+        if tool is None:
+            raise PermissionError(
+                f'{name} is off in read-only mode. Set "read_only": false in the config file and '
+                "restart Claude to use it." if name in CHANGE_TOOLS else f"Unknown tool: {name}"
+            )
         try:
-            if name == "get_server_info":
-                return await self._get_server_info()
-            elif name == "list_scans":
-                return await self._list_scans()
-            elif name == "get_scan_details":
-                return await self._get_scan_details(arguments['scan_id'])
-            elif name == "create_scan":
-                return await self._create_scan(
-                    arguments['name'],
-                    arguments['targets'],
-                    arguments.get('template', 'basic')
-                )
-            elif name == "launch_scan":
-                return await self._launch_scan(arguments['scan_id'])
-            elif name == "get_scan_status":
-                return await self._get_scan_status(arguments['scan_id'])
-            elif name == "stop_scan":
-                return await self._stop_scan(arguments['scan_id'])
-            elif name == "pause_scan":
-                return await self._pause_scan(arguments['scan_id'])
-            elif name == "resume_scan":
-                return await self._resume_scan(arguments['scan_id'])
-            elif name == "delete_scan":
-                return await self._delete_scan(arguments['scan_id'])
-            elif name == "list_templates":
-                return await self._list_templates()
-            elif name == "list_policies":
-                return await self._list_policies()
-            elif name == "get_vulnerabilities":
-                return await self._get_vulnerabilities(
-                    arguments['scan_id'],
-                    arguments.get('min_severity', 'info'),
-                    arguments.get('include_remediation', True)
-                )
-            elif name == "get_vulnerability_details":
-                return await self._get_vulnerability_details(
-                    arguments['scan_id'],
-                    arguments['plugin_id']
-                )
-            elif name == "get_host_vulnerabilities":
-                return await self._get_host_vulnerabilities(
-                    arguments['scan_id'],
-                    arguments['host_id']
-                )
-            elif name == "export_scan":
-                return await self._export_scan(
-                    arguments['scan_id'],
-                    arguments.get('format', 'pdf'),
-                    arguments.get('filename')
-                )
-            elif name == "scan_workflow":
-                return await self._scan_workflow(
-                    arguments['name'],
-                    arguments['targets'],
-                    arguments.get('template', 'basic'),
-                    arguments.get('export_format', 'pdf')
-                )
-            elif name == "quick_scan":
-                return await self._quick_scan(arguments['targets'])
-            else:
-                raise ValueError(f"Unknown tool: {name}")
+            jsonschema.validate(arguments, tool.input_schema)
+        except jsonschema.ValidationError as e:
+            raise ValueError(f"Invalid arguments for {name}: {e.message}") from None
         
-        except Exception as e:
-            logger.error(f"Error calling tool {name}: {e}")
-            return [TextContent(type="text", text=f"Error: {str(e)}")]
+        if name == "get_server_info":
+            return await self._get_server_info()
+        elif name == "list_scans":
+            return await self._list_scans()
+        elif name == "get_scan_details":
+            return await self._get_scan_details(arguments['scan_id'])
+        elif name == "create_scan":
+            return await self._create_scan(
+                arguments['name'],
+                arguments['targets'],
+                arguments.get('template', 'basic')
+            )
+        elif name == "launch_scan":
+            return await self._launch_scan(arguments['scan_id'])
+        elif name == "get_scan_status":
+            return await self._get_scan_status(arguments['scan_id'])
+        elif name == "stop_scan":
+            return await self._stop_scan(arguments['scan_id'])
+        elif name == "pause_scan":
+            return await self._pause_scan(arguments['scan_id'])
+        elif name == "resume_scan":
+            return await self._resume_scan(arguments['scan_id'])
+        elif name == "delete_scan":
+            return await self._delete_scan(arguments['scan_id'])
+        elif name == "list_templates":
+            return await self._list_templates()
+        elif name == "list_policies":
+            return await self._list_policies()
+        elif name == "get_vulnerabilities":
+            return await self._get_vulnerabilities(
+                arguments['scan_id'],
+                arguments.get('min_severity', 'info'),
+                arguments.get('include_remediation', True)
+            )
+        elif name == "get_vulnerability_details":
+            return await self._get_vulnerability_details(
+                arguments['scan_id'],
+                arguments['plugin_id']
+            )
+        elif name == "get_host_vulnerabilities":
+            return await self._get_host_vulnerabilities(
+                arguments['scan_id'],
+                arguments['host_id']
+            )
+        elif name == "export_scan":
+            return await self._export_scan(
+                arguments['scan_id'],
+                arguments.get('format', 'pdf'),
+                arguments.get('filename')
+            )
+        elif name == "scan_workflow":
+            return await self._scan_workflow(
+                arguments['name'],
+                arguments['targets'],
+                arguments.get('template', 'basic'),
+                arguments.get('export_format', 'pdf')
+            )
+        elif name == "quick_scan":
+            return await self._quick_scan(arguments['targets'])
+        raise ValueError(f"Unknown tool: {name}")
+    
+    def _check_scan_targets(self, scan_id: int) -> None:
+        """Refuse to start an existing scan unless every target Nessus reports is allowed."""
+        targets = self.nessus.get_scan_targets(scan_id)
+        if not targets:
+            raise PermissionError(
+                f"Nessus does not say what scan {scan_id} targets, so it can't be checked against "
+                "allowed_targets. Start it in Nessus instead."
+            )
+        for item in targets:
+            self.allowed_targets.check(item)
+    
+    def _save_report(self, scan_id: int, format: str, data: bytes, filename: Optional[str] = None) -> Path:
+        """Save a report in the reports folder, never outside it or over another file."""
+        if filename is None:
+            filename = f"scan_{scan_id}_report_{datetime.now():%Y%m%d_%H%M%S}"
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,99}', filename):
+            raise ValueError("filename may only hold letters, digits, spaces, dots, dashes and underscores")
+        output_path = self.output_dir / f"{filename}.{format}"
+        try:
+            with open(output_path, 'xb') as f:
+                f.write(data)
+        except FileExistsError:
+            raise ValueError(f"A report named {output_path.name} already exists; choose another filename") from None
+        return output_path
     
     # Tool Implementations
     async def _get_server_info(self) -> List[TextContent]:
@@ -796,6 +953,7 @@ class NessusMCPServer:
         return [TextContent(type="text", text=output)]
     
     async def _create_scan(self, name: str, targets: str, template: str) -> List[TextContent]:
+        targets = self.allowed_targets.check(targets)
         result = self.nessus.create_scan(name, targets, template)
         scan_id = result['scan']['id']
         
@@ -813,6 +971,7 @@ Use `launch_scan` with scan_id={scan_id} to start the scan.
         return [TextContent(type="text", text=output)]
     
     async def _launch_scan(self, scan_id: int) -> List[TextContent]:
+        self._check_scan_targets(scan_id)
         self.nessus.launch_scan(scan_id)
         
         output = f"""## Scan Launched
@@ -857,6 +1016,7 @@ The scan is now running. Use `get_scan_status` to check progress.
         return [TextContent(type="text", text=f"Scan {scan_id} has been paused.")]
     
     async def _resume_scan(self, scan_id: int) -> List[TextContent]:
+        self._check_scan_targets(scan_id)
         self.nessus.resume_scan(scan_id)
         return [TextContent(type="text", text=f"Scan {scan_id} has been resumed.")]
     
@@ -1046,12 +1206,7 @@ The scan is now running. Use `get_scan_status` to check progress.
         data = self.nessus.download_export(scan_id, file_id)
         
         # Save to file
-        if not filename:
-            filename = f"scan_{scan_id}_report"
-        
-        output_path = self.output_dir / f"{filename}.{format}"
-        with open(output_path, 'wb') as f:
-            f.write(data)
+        output_path = self._save_report(scan_id, format, data, filename)
         
         output = f"""## Scan Export Complete
 
@@ -1059,11 +1214,12 @@ The scan is now running. Use `get_scan_status` to check progress.
 **File:** {output_path}
 **Size:** {len(data) / 1024:.2f} KB
 
-The report has been saved to your local filesystem.
+The report has been saved in the server's reports folder.
 """
         return [TextContent(type="text", text=output)]
     
     async def _scan_workflow(self, name: str, targets: str, template: str, export_format: str) -> List[TextContent]:
+        targets = self.allowed_targets.check(targets)
         output = "## Complete Scan Workflow\n\n"
         
         # Step 1: Create scan
@@ -1130,9 +1286,7 @@ The report has been saved to your local filesystem.
             
             if self.nessus.wait_for_export(scan_id, file_id):
                 data = self.nessus.download_export(scan_id, file_id)
-                output_path = self.output_dir / f"scan_{scan_id}_report.{export_format}"
-                with open(output_path, 'wb') as f:
-                    f.write(data)
+                output_path = self._save_report(scan_id, export_format, data)
                 output += f"✓ Report exported to: {output_path}\n"
             else:
                 output += "⚠ Export timed out\n"
@@ -1142,6 +1296,7 @@ The report has been saved to your local filesystem.
         return [TextContent(type="text", text=output)]
     
     async def _quick_scan(self, targets: str) -> List[TextContent]:
+        targets = self.allowed_targets.check(targets)
         name = f"Quick Discovery - {targets}"
         
         # Create discovery scan
