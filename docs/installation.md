@@ -50,7 +50,13 @@ Optional files:
 Get-ChildItem "C:\Program Files\nessus_mcp_server"
 ```
 
-Expected output should show at minimum:
+The config holds your API keys, and other accounts on the computer can read this folder by default. In PowerShell as Administrator, limit it to your account, the system and administrators:
+
+```powershell
+icacls "C:\Program Files\nessus_mcp_server" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+```
+
+Expected output of the file list should show at minimum:
 ```
 Dockerfile
 nessus_mcp_server.py
@@ -151,22 +157,22 @@ Both settings are in `nessus_mcp_config.json`. Without them, Claude can only rea
 | Setting | Default | What it does |
 |---|---|---|
 | `read_only` | `true` | Claude can read scans and export reports. `false` also lets it create, start, pause, stop and **delete** scans |
-| `allowed_targets` | `[]` (none) | The only targets Claude may scan: IPs, networks and hostnames |
+| `allowed_targets` | `[]` (none) | The only targets Claude may scan: see below |
 
 ```json
 "read_only": false,
 "allowed_targets": ["192.168.1.0/24", "lab.example.com"]
 ```
 
-List only what you are authorized to scan. The server checks new scans, and it also asks Nessus what an existing scan targets before it starts or resumes one.
+List only what you are authorized to scan. Entries can be IPs, networks (`/24`), ranges (`10.0.0.1-20`) and hostnames. The server checks new scans, and it also asks Nessus what an existing scan targets before it starts or resumes one. It refuses scans whose targets come from a file or a group.
 
-> **Nessus Essentials and Professional:** since version 7, Nessus refuses to create or start scans through API keys ("API is not available"). There, start scans in the Nessus web page and let Claude read the results.
+> **Nessus Essentials, Professional and Expert:** Tenable doesn't allow creating or starting scans directly through the API, so Nessus may refuse even when these settings allow it. Start scans in the Nessus web page and let Claude read the results.
 
 ---
 
 ## Stop or Remove the Server
 
-The container ends when Claude Desktop closes. `docker ps --filter ancestor=nessus-mcp-server` should then list nothing; if it does list one, stop it with `docker stop <container-id>`.
+The container ends when Claude Desktop closes. A scan that is running in Nessus goes on until it finishes or you stop it there. `docker ps --filter ancestor=nessus-mcp-server` should then list nothing; if it does list one, stop it with `docker stop <container-id>`.
 
 To remove the server completely:
 
@@ -253,7 +259,7 @@ cd "C:\Program Files\nessus_mcp_server"
     "poll_interval": 15
   }
 }
-'@ | Out-File "nessus_mcp_config.json" -Encoding utf8
+'@ | Out-File "nessus_mcp_config.json" -Encoding utf8 -NoClobber
 
 # Build
 docker build --pull -t nessus-mcp-server .

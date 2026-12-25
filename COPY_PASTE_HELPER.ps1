@@ -4,7 +4,7 @@
 # Run in PowerShell AS ADMINISTRATOR
 # ============================================================
 
-# 1. Create the config file directly (one command)
+# 1. Create the config file directly (one command). -NoClobber keeps a config you already have.
 @'
 {
   "url": "https://host.docker.internal:8834",
@@ -29,7 +29,10 @@
     "poll_interval": 15
   }
 }
-'@ | Out-File "C:\Program Files\nessus_mcp_server\nessus_mcp_config.json" -Encoding utf8
+'@ | Out-File "C:\Program Files\nessus_mcp_server\nessus_mcp_config.json" -Encoding utf8 -NoClobber
+
+# Let only your account, the system and administrators read the API keys
+icacls "C:\Program Files\nessus_mcp_server" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 
 # 2. Build Docker image (fixed build script)
 cd "C:\Program Files\nessus_mcp_server"

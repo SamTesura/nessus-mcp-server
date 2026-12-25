@@ -34,7 +34,7 @@ An implementation of the **Model Context Protocol (MCP)** that allows Claude Des
 ## 🧪 Usage Examples
 * "List my current Nessus scans."
 * "What is the status of the 'Web App' scan?"
-* "Create a new scan for 10.0.0.5 using the Basic Network Scan policy." (Needs [your OK in the config](docs/installation.md#choose-what-claude-may-do). Nessus Essentials and Professional don't allow it through their API; start those scans in Nessus.)
+* "Create a new scan for 10.0.0.5 using the Basic Network Scan policy." (Needs [your OK in the config](docs/installation.md#choose-what-claude-may-do). Tenable doesn't allow it through the API in Essentials, Professional and Expert; start those scans in Nessus.)
 
 ## 🧪 Tests
 `pip install -r requirements.txt pytest`, then `python -m pytest tests/test_server.py`. They use a fake Nessus on your own machine.
@@ -54,4 +54,4 @@ This project implements a dedicated MCP Server that acts as an intelligent inter
 * Error-Resilient Design: Optimized PowerShell build scripts and a simplified Dockerfile to ensure seamless setup on Windows environments.
 
 ### Impact
-By abstracting the Nessus API into natural language tools, security analysts can perform comprehensive network audits ("Scan 192.168.1.0/24 and summarize the findings") without leaving their primary research environment.
+By abstracting the Nessus API into natural language tools, security analysts can work through scan results ("Summarize the critical findings of my last scan") without leaving their primary research environment.

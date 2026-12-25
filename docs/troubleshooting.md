@@ -75,8 +75,8 @@ Do not set `verify_ssl` to `false` instead: the API keys would then go, unverifi
 |---|---|---|
 | `... is off in read-only mode`, or no tool to start scans | Claude can only read until you allow more | Set `"read_only": false` ([how](installation.md#choose-what-claude-may-do)) |
 | `Target '...' is not allowed` | It isn't in `allowed_targets` | Add it, if you are authorized to scan it |
-| `Nessus does not say what scan ... targets` | The scan can't be checked | Start it in the Nessus web page |
-| `API is not available` | Nessus Essentials and Professional don't let API keys create or start scans | Start it in the Nessus web page |
+| `Scan ... can't be checked against allowed_targets` | Its targets come from a file or a group, or are missing | Start it in the Nessus web page |
+| Nessus refuses to create or start a scan (`API is not available`) | Tenable doesn't allow that through the API in Essentials, Professional and Expert | Start it in the Nessus web page |
 | `Method not found`, or no tools at all | The image is from before December 2026 | Rebuild it and restart Claude Desktop |
 | `read_only must be true or false` in the log | The value has quotes | Write `true` or `false` without quotes |
 | A report isn't in your folder | The second `-v` line is missing in Claude's config | Add it ([Step 6](installation.md#step-6-configure-claude-desktop)) |
@@ -96,11 +96,12 @@ Do not set `verify_ssl` to `false` instead: the API keys would then go, unverifi
 
 **Windows Solution**:
 ```powershell
-# Run PowerShell as Administrator. Only your account gets access: the folder holds your API keys.
-icacls "C:\Program Files\nessus_mcp_server" /grant "${env:USERNAME}:(OI)(CI)F"
+# Run PowerShell as Administrator. Access for your account, the system and administrators only.
+icacls "C:\Program Files\nessus_mcp_server" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+icacls "C:\Program Files\nessus_mcp_server" /remove "*S-1-1-0"
 ```
 
-If you ran the older command from this guide (`/grant Everyone:F`), undo it with `icacls "C:\Program Files\nessus_mcp_server" /remove Everyone`, and replace the API keys if others use this computer.
+The last line removes the access for everyone that an older version of this guide gave. Folders under `C:\Program Files` can also be read by every account on the computer until you run this, so replace the API keys if others use it.
 
 **Check file permissions**:
 ```powershell
@@ -205,7 +206,7 @@ python -m json.tool "$env:APPDATA\Claude\claude_desktop_config.json"
 ### Check Nessus API keys:
 ```powershell
 # Uses the server's own client, so the certificate is checked exactly as in production
-docker run --rm --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config:ro" nessus-mcp-server python -c "import json; from nessus_mcp_server import NessusClient as C; c=json.load(open('/app/config/nessus_mcp_config.json')); n=C(c['url'], c['access_key'], c['secret_key'], c.get('verify_ssl', True), c.get('tls_fingerprint')); print(len(n.list_scans() or []), 'scans visible: keys and certificate OK')"
+docker run --rm --add-host=host.docker.internal:host-gateway -v "C:/Program Files/nessus_mcp_server:/app/config:ro" nessus-mcp-server python -c "import json; from nessus_mcp_server import NessusClient as C; c=json.load(open('/app/config/nessus_mcp_config.json', encoding='utf-8-sig')); n=C(c['url'], c['access_key'], c['secret_key'], c.get('verify_ssl', True), c.get('tls_fingerprint')); print(len(n.list_scans() or []), 'scans visible: keys and certificate OK')"
 ```
 
 ## Still Having Issues?
@@ -234,6 +235,9 @@ If Docker continues to cause issues, use the standalone version:
    ```json
    "nessus": {
      "command": "python",
-     "args": ["C:/Program Files/nessus_mcp_server/nessus_mcp_server.py"]
+     "args": ["C:/Program Files/nessus_mcp_server/nessus_mcp_server.py"],
+     "env": {
+       "NESSUS_CONFIG_PATH": "C:/Program Files/nessus_mcp_server/nessus_mcp_config.json"
+     }
    }
    ```
