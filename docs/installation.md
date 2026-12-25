@@ -56,6 +56,8 @@ The config holds your API keys, and other accounts on the computer can read this
 icacls "C:\Program Files\nessus_mcp_server" /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
 ```
 
+If you open the Administrator window with a different account, write your everyday user name in place of `${env:USERNAME}`.
+
 Expected output of the file list should show at minimum:
 ```
 Dockerfile

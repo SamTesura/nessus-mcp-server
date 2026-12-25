@@ -55,6 +55,8 @@ foreach ($file in $requiredFiles) {
     if (Test-Path $filePath) {
         Write-Host "  Found: $file" -ForegroundColor Green
         $foundFiles += $file
+    } elseif ($file -eq "nessus_mcp_config.json" -and (Test-Path (Join-Path $destDir $file))) {
+        Write-Host "  Already installed: $file" -ForegroundColor Green
     } else {
         Write-Host "  Missing: $file" -ForegroundColor Red
         $missingFiles += $file
@@ -85,6 +87,12 @@ Write-Host ""
 foreach ($file in ($requiredFiles + $optionalFiles)) {
     $sourcePath = Join-Path $currentDir $file
     $destPath = Join-Path $destDir $file
+    
+    # Never replace a config that already holds your keys
+    if ($file -eq "nessus_mcp_config.json" -and (Test-Path $destPath)) {
+        Write-Host "  Kept yours: $file" -ForegroundColor Green
+        continue
+    }
     
     if (Test-Path $sourcePath) {
         try {
